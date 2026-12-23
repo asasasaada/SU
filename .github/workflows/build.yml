@@ -119,7 +119,6 @@ jobs:
             Image
 
       - name: Repack boot.img with magiskboot
-        if: hashFiles('work/stock/boot.img') != ''
         run: |
           mkdir -p repack
           cd repack
@@ -129,8 +128,8 @@ jobs:
           mv lib/x86_64/libmagiskboot.so ./magiskboot
           chmod +x ./magiskboot
 
-          # 元の boot.img を展開して新しい無圧縮 Image で差し替え・再パック
-          cp ../work/stock/boot.img ./boot.img
+          # Releases から元の boot.img を取得し、新しい無圧縮 Image で差し替え・再パック
+          wget -q https://github.com/asasasaada/SU/releases/download/V1.0/boot.img -O boot.img
           ./magiskboot unpack boot.img
           cp ../kernel/out/arch/arm64/boot/Image ./kernel
           ./magiskboot repack boot.img new-boot.img
@@ -142,4 +141,3 @@ jobs:
           path: |
             kernel/out/arch/arm64/boot/Image
             repack/new-boot.img
-          if-no-files-found: warn
