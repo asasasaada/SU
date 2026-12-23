@@ -42,7 +42,7 @@ jobs:
           cp -r ../susfs4ksu/kernel_patches/fs/* ./fs/
           cp -r ../susfs4ksu/kernel_patches/include/linux/* ./include/linux/
 
-          # 3. カーネル本体側へ SUSFS パッチを適用 (SukiSU builtin 側は既に SUSFS 対応済みのため 10_enable_susfs_for_ksu.patch は不要)
+          # 3. カーネル本体側へ SUSFS パッチを適用
           patch -p1 < 50_add_susfs_in_gki-android12-5.10.patch || true
       - name: Bypass MODVERSIONS check in kernel/module.c
         working-directory: kernel
@@ -61,7 +61,7 @@ jobs:
                       f.write(code)
                   print("Successfully patched check_version in kernel/module.c")
           '
-      - name: Configure Kernel (orig_config + SukiSU Nova + SUSFS + No MODVERSIONS)
+      - name: Configure Kernel (orig_config + SukiSU Nova + SUSFS + ThinLTO)
         working-directory: kernel
         run: |
           mkdir -p out
@@ -70,13 +70,17 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
 
           # MODVERSIONS 無効化 & 強制ロード有効化
+          # Full LTO + DEBUG_INFO による GitHub Actions メモリ不足(OOM)回避のため Thin LTO に変更
           # SukiSU Nova / SUSFS / KPM の有効化
-          # WERROR 無効化 (SUSFS パッチや機種ソースの警告によるビルド停止防止)
           ./scripts/config --file out/.config \
             -d MODVERSIONS \
             -d ASM_MODVERSIONS \
             -d MODULE_SCMVERSION \
             -d WERROR \
+            -d LTO_CLANG_FULL \
+            -d DEBUG_INFO \
+            -d DEBUG_INFO_DWARF4 \
+            -e LTO_CLANG_THIN \
             -e MODULE_FORCE_LOAD \
             -e KSU \
             -e KPM \
