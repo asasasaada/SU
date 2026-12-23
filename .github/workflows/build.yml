@@ -1,0 +1,145 @@
+name: Build Kernel with SUSFS (xiaomi-sm4450-sky)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v4
+        with:
+          path: work
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex git \
+            libssl-dev libelf-dev python3 wget xz-utils zip unzip
+
+      - name: Setup Toolchain (AOSP Clang r563880c)
+        run: |
+          mkdir -p toolchain/clang
+          cd toolchain/clang
+          # orig_config の CONFIG_CC_VERSION_TEXT (r563880c / clang 21.0.0) に合わせたツールチェインを取得
+          wget -q https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r563880c.tar.gz
+          tar -xzf clang-r563880c.tar.gz
+          rm clang-r563880c.tar.gz
+
+      - name: Clone Kernel Source (xiaomi-sm4450-sky)
+        run: |
+          git clone --depth=1 -b lineage-24.0 https://github.com/xiaomi-sm4450-sky/android_kernel_xiaomi_sky.git kernel
+
+      - name: Integrate KernelSU Next & SUSFS
+        working-directory: kernel
+        run: |
+          # 1. KernelSU Next の導入 (SUSFS の前提)
+          curl -LSs "https://raw.githubusercontent.com/rifsxd/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+
+          # 2. SUSFS パッチの取得 (5.10-android12 向け)
+          git clone --depth=1 -b gki-android12-5.10 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
+          cp ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ./KernelSU-Next/
+          cp ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch ./
+          cp -r ../susfs4ksu/kernel_patches/fs/* ./fs/
+          cp -r ../susfs4ksu/kernel_patches/include/linux/* ./include/linux/
+
+          # 3. パッチの適用
+          cd KernelSU-Next
+          patch -p1 < 10_enable_susfs_for_ksu.patch || true
+          cd ..
+          patch -p1 < 50_add_susfs_in_gki-android12-5.10.patch || true
+
+      - name: Bypass MODVERSIONS check in kernel/module.c
+        working-directory: kernel
+        run: |
+          # check_version 関数の先頭で return 1; を返し、vendor_boot 内 .ko モジュールの CRC 不一致を回避
+          python3 -c '
+          with open("kernel/module.c", "r") as f:
+              code = f.read()
+
+          target = "static int check_version("
+          if target in code:
+              idx = code.find("{", code.find(target))
+              if idx != -1:
+                  code = code[:idx+1] + "\n\treturn 1;" + code[idx+1:]
+                  with open("kernel/module.c", "w") as f:
+                      f.write(code)
+                  print("Successfully patched check_version in kernel/module.c")
+          '
+
+      - name: Configure Kernel (orig_config + SUSFS + No MODVERSIONS)
+        working-directory: kernel
+        run: |
+          mkdir -p out
+          cp ../work/configs/orig_config out/.config
+
+          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
+
+          # MODVERSIONS 無効化 & 強制ロード有効化
+          # KSU / SUSFS 各機能の有効化
+          # WERROR 無効化 (SUSFS パッチや機種ソースの警告によるビルド停止防止)
+          ./scripts/config --file out/.config \
+            -d MODVERSIONS \
+            -d ASM_MODVERSIONS \
+            -d MODULE_SCMVERSION \
+            -d WERROR \
+            -e MODULE_FORCE_LOAD \
+            -e KSU \
+            -e KSU_SUSFS \
+            -e KSU_SUSFS_SUS_PATH \
+            -e KSU_SUSFS_SUS_MOUNT \
+            -e KSU_SUSFS_SUS_KSTAT \
+            -e KSU_SUSFS_SPOOF_UNAME \
+            -e KSU_SUSFS_ENABLE_LOG \
+            -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            -e KSU_SUSFS_OPEN_REDIRECT \
+            -e KSU_SUSFS_SUS_SU
+
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+
+      - name: Compile Kernel Image
+        working-directory: kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
+          # orig_config が CONFIG_BUILD_ARM64_UNCOMPRESSED_KERNEL=y のため無圧縮 Image を生成
+          make -j$(nproc) \
+            O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            Image
+
+      - name: Repack boot.img with magiskboot
+        if: hashFiles('work/stock/boot.img') != ''
+        run: |
+          mkdir -p repack
+          cd repack
+          # Magisk APK から x86_64 用 magiskboot バイナリを抽出
+          wget -q https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk
+          unzip -q Magisk-v28.1.apk lib/x86_64/libmagiskboot.so
+          mv lib/x86_64/libmagiskboot.so ./magiskboot
+          chmod +x ./magiskboot
+
+          # 元の boot.img を展開して新しい無圧縮 Image で差し替え・再パック
+          cp ../work/stock/boot.img ./boot.img
+          ./magiskboot unpack boot.img
+          cp ../kernel/out/arch/arm64/boot/Image ./kernel
+          ./magiskboot repack boot.img new-boot.img
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sky-susfs-kernel
+          path: |
+            kernel/out/arch/arm64/boot/Image
+            repack/new-boot.img
+          if-no-files-found: warn
