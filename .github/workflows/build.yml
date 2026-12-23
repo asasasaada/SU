@@ -1,4 +1,4 @@
-name: Build Kernel with SUSFS (xiaomi-sm4450-sky)
+name: Build Kernel with SukiSU Nova + SUSFS (xiaomi-sm4450-sky)
 
 on:
   workflow_dispatch:
@@ -26,30 +26,28 @@ jobs:
         run: |
           mkdir -p toolchain/clang
           cd toolchain/clang
-          # orig_config の CONFIG_CC_VERSION_TEXT (r563880c / clang 21.0.0) に合わせたツールチェインを取得
-          wget -q https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r563880c.tar.gz
-          tar -xzf clang-r563880c.tar.gz
-          rm clang-r563880c.tar.gz
+          # orig_config の CONFIG_CC_VERSION_TEXT (r563880c / clang 21.0.0) に一致する有効なミラーから取得
+          curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/b5f16aee7b8af4c339972027e91e7e793c2e55d9/clang-r563880c.tar.gz" | tar -xz
 
       - name: Clone Kernel Source (xiaomi-sm4450-sky)
         run: |
           git clone --depth=1 -b lineage-24.0 https://github.com/xiaomi-sm4450-sky/android_kernel_xiaomi_sky.git kernel
 
-      - name: Integrate KernelSU Next & SUSFS
+      - name: Integrate SukiSU Nova & SUSFS
         working-directory: kernel
         run: |
-          # 1. KernelSU Next の導入 (SUSFS の前提)
-          curl -LSs "https://raw.githubusercontent.com/rifsxd/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+          # 1. SukiSU Nova の導入 (Kprobesフック対応の main ブランチを使用)
+          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash -s main
 
           # 2. SUSFS パッチの取得 (5.10-android12 向け)
           git clone --depth=1 -b gki-android12-5.10 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
-          cp ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ./KernelSU-Next/
+          cp ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ./KernelSU/
           cp ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch ./
           cp -r ../susfs4ksu/kernel_patches/fs/* ./fs/
           cp -r ../susfs4ksu/kernel_patches/include/linux/* ./include/linux/
 
           # 3. パッチの適用
-          cd KernelSU-Next
+          cd KernelSU
           patch -p1 < 10_enable_susfs_for_ksu.patch || true
           cd ..
           patch -p1 < 50_add_susfs_in_gki-android12-5.10.patch || true
@@ -72,7 +70,7 @@ jobs:
                   print("Successfully patched check_version in kernel/module.c")
           '
 
-      - name: Configure Kernel (orig_config + SUSFS + No MODVERSIONS)
+      - name: Configure Kernel (orig_config + SukiSU Nova + SUSFS + No MODVERSIONS)
         working-directory: kernel
         run: |
           mkdir -p out
@@ -81,7 +79,7 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
 
           # MODVERSIONS 無効化 & 強制ロード有効化
-          # KSU / SUSFS 各機能の有効化
+          # SukiSU Nova / SUSFS / KPM の有効化
           # WERROR 無効化 (SUSFS パッチや機種ソースの警告によるビルド停止防止)
           ./scripts/config --file out/.config \
             -d MODVERSIONS \
@@ -90,6 +88,7 @@ jobs:
             -d WERROR \
             -e MODULE_FORCE_LOAD \
             -e KSU \
+            -e KPM \
             -e KSU_SUSFS \
             -e KSU_SUSFS_SUS_PATH \
             -e KSU_SUSFS_SUS_MOUNT \
@@ -137,7 +136,7 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: sky-susfs-kernel
+          name: sky-sukisu-susfs-kernel
           path: |
             kernel/out/arch/arm64/boot/Image
             repack/new-boot.img
