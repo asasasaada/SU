@@ -1,120 +1,102 @@
-# build.yml (SukiSU Nova Boot Test - sky)
+# build.yml (Xiaomi Sky 5.10 SukiSU Nova + SUSFS)
 
-name: Build Kernel with SukiSU Nova (Boot Test - xiaomi-sm4450-sky)
+name: Build Xiaomi Sky 5.10 SukiSU Nova SUSFS
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
 jobs:
   build:
     runs-on: ubuntu-22.04
-
     steps:
-      - name: Setup 16GB Swap Space for Full LTO
-        run: |
-          sudo fallocate -l 16G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
-          free -h
-      - name: Checkout build repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
-        with:
-          path: work
 
-      - name: Install build dependencies
+      - name: Free Disk Space & Add Swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo fallocate -l 12G /swapfile2
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2
+          sudo swapon /swapfile2
+          free -h
+          df -h
+      - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            bc bison build-essential ccache curl flex git \
-            libssl-dev libelf-dev python3 wget xz-utils zip unzip
-      - name: Setup Toolchain (AOSP Clang r563880c)
+          sudo apt-get install -y git curl python3 build-essential bc bison flex libssl-dev libelf-dev cpio kmod rsync zip unzip lz4 pahole gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi wget
+      - name: Clone Xiaomi Sky Kernel & AOSP Toolchain
         run: |
-          mkdir -p toolchain/clang
-          cd toolchain/clang
-          # orig_config の CONFIG_CC_VERSION_TEXT (r563880c / clang 21.0.0) に一致する有効なミラーから取得
-          curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/b5f16aee7b8af4c339972027e91e7e793c2e55d9/clang-r563880c.tar.gz" | tar -xz
-      - name: Clone Kernel Source (xiaomi-sm4450-sky)
+          mkdir -p gki && cd gki
+          GH="github.com"
+          AOSP="android.googlesource.com"
+          git clone --depth=1 "https://${GH}/xiaomi-sm4450-sky/android_kernel_xiaomi_sky.git" -b lineage-24.0 common
+          mkdir -p prebuilts/clang/host/linux-x86
+          git clone --depth=1 "https://${AOSP}/platform/prebuilts/clang/host/linux-x86" -b main clang-tmp
+          mv clang-tmp/clang-r563880c prebuilts/clang/host/linux-x86/ || mv clang-tmp/clang-r* prebuilts/clang/host/linux-x86/
+          rm -rf clang-tmp
+      - name: Integrate SukiSU Nova & SUSFS
         run: |
-          git clone --depth=1 -b lineage-24.0 https://github.com/xiaomi-sm4450-sky/android_kernel_xiaomi_sky.git kernel
-      - name: Integrate SukiSU Nova (Builtin - No KPM/SUSFS yet)
-        working-directory: kernel
+          cd gki/common
+          GH="raw.githubusercontent.com"
+          GL="gitlab.com"
+          # SukiSU Nova (builtin ブランチは SUSFS コード内蔵)
+          curl -LSs "https://${GH}/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash -s builtin
+          git clone --depth=1 "https://${GL}/simonpunk/susfs4ksu.git" -b gki-android12-5.10 ../susfs4ksu
+          cp ../susfs4ksu/kernel_patches/fs/* fs/
+          cp ../susfs4ksu/kernel_patches/include/linux/* include/linux/
+          patch -p1 < ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch || true
+      - name: Configure Kernel with orig_config
         run: |
-          # SukiSU Nova の導入 (まずは起動確認のため SUSFS パッチなし・KPM 無効で構成)
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash -s builtin
-      - name: Bypass MODVERSIONS check in kernel/module.c
-        working-directory: kernel
+          mkdir -p gki/out
+          cp configs/orig_config gki/out/.config 2>/dev/null || cp orig_config gki/out/.config
+          # 【超重要】カーネルバージョン末尾へのコミットハッシュ自動付与を無効化（ブートループ防止）
+          sed -i 's/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/' gki/out/.config
+          cat << 'EOF' >> gki/out/.config
+          CONFIG_KSU=y
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y
+          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_SUS_SU=y
+          EOF
+      - name: Build Kernel Image & Modules
         run: |
-          # check_version 関数の先頭で return 1; を返し、vendor_boot 内 .ko モジュールの CRC 不一致を回避
-          python3 -c '
-          with open("kernel/module.c", "r") as f:
-              code = f.read()
-
-          target = "static int check_version("
-          if target in code:
-              idx = code.find("{", code.find(target))
-              if idx != -1:
-                  code = code[:idx+1] + "\n\treturn 1;" + code[idx+1:]
-                  with open("kernel/module.c", "w") as f:
-                      f.write(code)
-                  print("Successfully patched check_version in kernel/module.c")
-          '
-      - name: Configure Kernel (orig_config + SukiSU Nova + Full LTO)
-        working-directory: kernel
-        run: |
-          mkdir -p out
-          cp ../work/configs/orig_config out/.config
-
-          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
-
-          # 起動成功済み3条件 + SukiSU Nova (KPM オフ) + Full LTO 維持
-          ./scripts/config --file out/.config \
-            -d MODVERSIONS \
-            -d ASM_MODVERSIONS \
-            -d MODULE_SCMVERSION \
-            -d WERROR \
-            -d DEBUG_INFO \
-            -d DEBUG_INFO_DWARF4 \
-            -d KPM \
-            -e MODULE_FORCE_LOAD \
-            -e KSU
-
-          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
-      - name: Compile Kernel Image
-        working-directory: kernel
-        run: |
-          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
-          # orig_config が CONFIG_BUILD_ARM64_UNCOMPRESSED_KERNEL=y のため無圧縮 Image を生成
-          make -j$(nproc) \
-            O=out \
-            ARCH=arm64 \
-            CC=clang \
-            LLVM=1 \
-            LLVM_IAS=1 \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            Image
+          cd gki
+          CLANG_DIR=$(ls -d prebuilts/clang/host/linux-x86/clang-r* | sort -V | tail -n 1)
+          export PATH="$PWD/$CLANG_DIR/bin:$PATH"
+          make -C common O=$PWD/out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LLVM=1 LLVM_IAS=1 olddefconfig
+          make -C common O=$PWD/out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LLVM=1 LLVM_IAS=1 -j$(nproc) Image modules
+          make -C common O=$PWD/out ARCH=arm64 STRIP=llvm-strip INSTALL_MOD_PATH=$PWD/modules_out INSTALL_MOD_STRIP=1 modules_install
+          tar -czf modules.tar.gz -C modules_out .
       - name: Repack boot.img with magiskboot
         run: |
-          mkdir -p repack
-          cd repack
-          # Magisk APK から x86_64 用 magiskboot バイナリを抽出
+          mkdir -p repack && cd repack
           wget -q https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk
           unzip -q Magisk-v28.1.apk lib/x86_64/libmagiskboot.so
           mv lib/x86_64/libmagiskboot.so ./magiskboot
           chmod +x ./magiskboot
 
-          # Releases から元の boot.img を取得し、新しい無圧縮 Image で差し替え・再パック
           wget -q https://github.com/asasasaada/SU/releases/download/V1.0/boot.img -O boot.img
           ./magiskboot unpack boot.img
-          cp ../kernel/out/arch/arm64/boot/Image ./kernel
+          cp ../gki/out/arch/arm64/boot/Image ./kernel
           ./magiskboot repack boot.img new-boot.img
-      - name: Upload Build Artifacts
+      - name: Upload Image, Modules & new-boot.img Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sky-sukisu-boottest-kernel
+          name: sky-5.10-sukisu-susfs
           path: |
-            kernel/out/arch/arm64/boot/Image
+            gki/out/arch/arm64/boot/Image
+            gki/modules.tar.gz
             repack/new-boot.img
 
 
