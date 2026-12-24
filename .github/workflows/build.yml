@@ -1,6 +1,6 @@
-# build.yml (SukiSU Nova + SUSFS + sky Kernel Build)
+# build.yml (SukiSU Nova Boot Test - sky)
 
-name: Build Kernel with SukiSU Nova + SUSFS (xiaomi-sm4450-sky)
+name: Build Kernel with SukiSU Nova (Boot Test - xiaomi-sm4450-sky)
 on:
   workflow_dispatch:
   push:
@@ -37,20 +37,11 @@ jobs:
       - name: Clone Kernel Source (xiaomi-sm4450-sky)
         run: |
           git clone --depth=1 -b lineage-24.0 https://github.com/xiaomi-sm4450-sky/android_kernel_xiaomi_sky.git kernel
-      - name: Integrate SukiSU Nova & SUSFS
+      - name: Integrate SukiSU Nova (Builtin - No KPM/SUSFS yet)
         working-directory: kernel
         run: |
-          # 1. SukiSU Nova の導入 (カーネル組み込み・SUSFS/KPM対応の builtin ブランチを使用)
+          # SukiSU Nova の導入 (まずは起動確認のため SUSFS パッチなし・KPM 無効で構成)
           curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash -s builtin
-
-          # 2. SUSFS パッチの取得 (5.10-android12 向け)
-          git clone --depth=1 -b gki-android12-5.10 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
-          cp ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch ./
-          cp -r ../susfs4ksu/kernel_patches/fs/* ./fs/
-          cp -r ../susfs4ksu/kernel_patches/include/linux/* ./include/linux/
-
-          # 3. カーネル本体側へ SUSFS パッチを適用
-          patch -p1 < 50_add_susfs_in_gki-android12-5.10.patch || true
       - name: Bypass MODVERSIONS check in kernel/module.c
         working-directory: kernel
         run: |
@@ -68,7 +59,7 @@ jobs:
                       f.write(code)
                   print("Successfully patched check_version in kernel/module.c")
           '
-      - name: Configure Kernel (orig_config + SukiSU Nova + SUSFS + Full LTO)
+      - name: Configure Kernel (orig_config + SukiSU Nova + Full LTO)
         working-directory: kernel
         run: |
           mkdir -p out
@@ -76,9 +67,7 @@ jobs:
 
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$PATH"
 
-          # MODVERSIONS 無効化 & 強制ロード有効化
-          # Full LTO (CONFIG_LTO_CLANG_FULL=y) は orig_config のまま維持
-          # SukiSU Nova / SUSFS / KPM の有効化
+          # 起動成功済み3条件 + SukiSU Nova (KPM オフ) + Full LTO 維持
           ./scripts/config --file out/.config \
             -d MODVERSIONS \
             -d ASM_MODVERSIONS \
@@ -86,19 +75,9 @@ jobs:
             -d WERROR \
             -d DEBUG_INFO \
             -d DEBUG_INFO_DWARF4 \
+            -d KPM \
             -e MODULE_FORCE_LOAD \
-            -e KSU \
-            -e KPM \
-            -e KSU_SUSFS \
-            -e KSU_SUSFS_SUS_PATH \
-            -e KSU_SUSFS_SUS_MOUNT \
-            -e KSU_SUSFS_SUS_KSTAT \
-            -e KSU_SUSFS_SPOOF_UNAME \
-            -e KSU_SUSFS_ENABLE_LOG \
-            -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-            -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-            -e KSU_SUSFS_OPEN_REDIRECT \
-            -e KSU_SUSFS_SUS_SU
+            -e KSU
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
       - name: Compile Kernel Image
@@ -133,7 +112,7 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: sky-sukisu-susfs-kernel
+          name: sky-sukisu-boottest-kernel
           path: |
             kernel/out/arch/arm64/boot/Image
             repack/new-boot.img
