@@ -1,8 +1,8 @@
-# build.yml (Xiaomi Sky 5.10 SukiSU Nova + SUSFS)
+name: Build Xiaomi Sky 5.10.269 SukiSU Nova SUSFS
 
-name: Build Xiaomi Sky 5.10 SukiSU Nova SUSFS
 on:
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -19,10 +19,12 @@ jobs:
           sudo swapon /swapfile2
           free -h
           df -h
+
       - name: Install Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y git curl python3 build-essential bc bison flex libssl-dev libelf-dev cpio kmod rsync zip unzip lz4 pahole gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi wget
+
       - name: Clone Xiaomi Sky Kernel & AOSP Toolchain
         run: |
           mkdir -p gki && cd gki
@@ -33,6 +35,7 @@ jobs:
           git clone --depth=1 "https://${AOSP}/platform/prebuilts/clang/host/linux-x86" -b main clang-tmp
           mv clang-tmp/clang-r563880c prebuilts/clang/host/linux-x86/ || mv clang-tmp/clang-r* prebuilts/clang/host/linux-x86/
           rm -rf clang-tmp
+
       - name: Integrate SukiSU Nova & SUSFS
         run: |
           cd gki/common
@@ -44,13 +47,42 @@ jobs:
           cp ../susfs4ksu/kernel_patches/fs/* fs/
           cp ../susfs4ksu/kernel_patches/include/linux/* include/linux/
           patch -p1 < ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch || true
-      - name: Configure Kernel with orig_config
+
+      - name: Bypass MODVERSIONS check in kernel/module.c
         run: |
+          cd gki/common
+          python3 -c '
+          with open("kernel/module.c", "r") as f:
+              code = f.read()
+          target = "static int check_version("
+          if target in code:
+              idx = code.find("{", code.find(target))
+              if idx != -1:
+                  code = code[:idx+1] + "\n\treturn 1;" + code[idx+1:]
+                  with open("kernel/module.c", "w") as f:
+                      f.write(code)
+                  print("Successfully patched check_version in kernel/module.c")
+          '
+
+      - name: Enforce Exact Kernel Version (5.10.269-android12-9-g98cab853a140) & Configure
+        run: |
+          # 1. Makefile の SUBLEVEL を 269 に固定
+          sed -i 's/^SUBLEVEL = .*/SUBLEVEL = 269/' gki/common/Makefile
+
           mkdir -p gki/out
           cp configs/orig_config gki/out/.config 2>/dev/null || cp orig_config gki/out/.config
-          # 【超重要】カーネルバージョン末尾へのコミットハッシュ自動付与を無効化（ブートループ防止）
+
+          # 2. 自動ハッシュ付与を無効化し、元の boot.img と完全一致するバージョン文字列を設定
           sed -i 's/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/' gki/out/.config
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-android12-9-g98cab853a140"/' gki/out/.config
+
+          # 3. MODVERSIONS 無効化 + SukiSU Nova / SUSFS 有効化
+          sed -i 's/^CONFIG_MODVERSIONS=y/# CONFIG_MODVERSIONS is not set/' gki/out/.config
+          sed -i 's/^CONFIG_ASM_MODVERSIONS=y/# CONFIG_ASM_MODVERSIONS is not set/' gki/out/.config
+          sed -i 's/^CONFIG_MODULE_SCMVERSION=y/# CONFIG_MODULE_SCMVERSION is not set/' gki/out/.config
+
           cat << 'EOF' >> gki/out/.config
+          CONFIG_MODULE_FORCE_LOAD=y
           CONFIG_KSU=y
           CONFIG_KSU_SUSFS=y
           CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y
@@ -69,15 +101,19 @@ jobs:
           CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
           CONFIG_KSU_SUSFS_SUS_SU=y
           EOF
+
       - name: Build Kernel Image & Modules
         run: |
           cd gki
           CLANG_DIR=$(ls -d prebuilts/clang/host/linux-x86/clang-r* | sort -V | tail -n 1)
           export PATH="$PWD/$CLANG_DIR/bin:$PATH"
           make -C common O=$PWD/out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LLVM=1 LLVM_IAS=1 olddefconfig
+          echo "=== Verified Kernel Release ==="
+          make -C common O=$PWD/out ARCH=arm64 kernelrelease
           make -C common O=$PWD/out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- LLVM=1 LLVM_IAS=1 -j$(nproc) Image modules
           make -C common O=$PWD/out ARCH=arm64 STRIP=llvm-strip INSTALL_MOD_PATH=$PWD/modules_out INSTALL_MOD_STRIP=1 modules_install
           tar -czf modules.tar.gz -C modules_out .
+
       - name: Repack boot.img with magiskboot
         run: |
           mkdir -p repack && cd repack
@@ -90,13 +126,12 @@ jobs:
           ./magiskboot unpack boot.img
           cp ../gki/out/arch/arm64/boot/Image ./kernel
           ./magiskboot repack boot.img new-boot.img
+
       - name: Upload Image, Modules & new-boot.img Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sky-5.10-sukisu-susfs
+          name: sky-5.10.269-sukisu-susfs
           path: |
             gki/out/arch/arm64/boot/Image
             gki/modules.tar.gz
             repack/new-boot.img
-
-
